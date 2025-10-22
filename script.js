@@ -8,16 +8,165 @@ let autoRotate = true
 let firstFrameRendered = false
 const THREE = window.THREE
 
+let currentFabricState = { type: "color", hex: currentColor }
+const textureCache = new Map()
+let sharedTextureLoader = null
+
+if (THREE && THREE.ColorManagement && typeof THREE.ColorManagement.enabled !== "undefined") {
+  THREE.ColorManagement.enabled = true
+}
+
+function getSelectedRoughness() {
+  switch (currentTexture) {
+    case "rugoso":
+      return 0.82
+    case "tejido":
+      return 0.68
+    default:
+      return 0.55
+  }
+}
+
+function getFabricMeshes() {
+  if (!cushion) return []
+  if (cushion.isMesh) return [cushion]
+
+  const flagged = []
+  const fallback = []
+
+  if (typeof cushion.traverse === "function") {
+    cushion.traverse((child) => {
+      if (!child.isMesh) return
+      if (child.userData && child.userData.isFabric) flagged.push(child)
+      else fallback.push(child)
+    })
+  }
+
+  return flagged.length ? flagged : fallback
+}
+
+function forEachFabricMaterial(callback) {
+  const meshes = getFabricMeshes()
+  if (!meshes.length) return
+
+  meshes.forEach((mesh) => {
+    if (!mesh.material || !mesh.material.isMeshStandardMaterial) {
+      mesh.material = new THREE.MeshStandardMaterial({
+        color: currentColor,
+        roughness: getSelectedRoughness(),
+        metalness: 0
+      })
+    }
+    callback(mesh.material, mesh)
+  })
+}
+
+function clearFabricTextures() {
+  forEachFabricMaterial((material) => {
+    if (material.map) {
+      material.map = null
+    }
+    material.needsUpdate = true
+  })
+}
+
+function applySolidColorToFabric(hex, roughness = getSelectedRoughness()) {
+  currentFabricState = { type: "color", hex, roughness }
+  if (!THREE) return
+  const color = new THREE.Color(hex)
+
+  forEachFabricMaterial((material) => {
+    if (material.map) material.map = null
+    material.color.copy(color)
+    material.roughness = roughness
+    material.metalness = 0
+    material.needsUpdate = true
+  })
+}
+
+function applyTextureToFabric(texture, { repeat = 1, roughness = getSelectedRoughness() } = {}) {
+  if (!texture || !THREE) return
+
+  if (texture.wrapS !== undefined) {
+    texture.wrapS = THREE.RepeatWrapping
+    texture.wrapT = THREE.RepeatWrapping
+  }
+  if (texture.repeat && texture.repeat.set) {
+    texture.repeat.set(repeat, repeat)
+  }
+  if (renderer && renderer.capabilities && renderer.capabilities.getMaxAnisotropy) {
+    texture.anisotropy = renderer.capabilities.getMaxAnisotropy()
+  }
+  if (texture.encoding !== undefined && THREE.sRGBEncoding !== undefined) {
+    texture.encoding = THREE.sRGBEncoding
+  }
+  if (texture.flipY !== undefined) {
+    texture.flipY = false
+  }
+  texture.needsUpdate = true
+
+  forEachFabricMaterial((material) => {
+    material.map = texture
+    material.color.set("#ffffff")
+    material.roughness = roughness
+    material.metalness = 0
+    material.needsUpdate = true
+  })
+}
+
+function getTextureLoader() {
+  if (sharedTextureLoader || !THREE || !THREE.TextureLoader) return sharedTextureLoader
+  sharedTextureLoader = new THREE.TextureLoader()
+  return sharedTextureLoader
+}
+
+function reapplyCurrentAppearance() {
+  if (!cushion) return
+  const roughness = getSelectedRoughness()
+
+  switch (currentFabricState.type) {
+    case "image":
+    case "texture":
+      if (currentFabricState.path) {
+        const options = Object.assign({ repeat: currentFabricState.repeat || 1, roughness }, currentFabricState.options || {})
+        options.roughness = roughness
+        options.type = currentFabricState.type
+        applyImageDirectly(currentFabricState.path, options)
+      } else {
+        applySolidColorToFabric(currentFabricState.hex || currentColor, roughness)
+      }
+      break
+    case "generated-texture":
+      if (currentFabricState.texture) {
+        applyTextureToFabric(currentFabricState.texture, {
+          repeat: currentFabricState.repeat || 1,
+          roughness: roughness
+        })
+      } else if (currentFabricState.path) {
+        applyImageDirectly(currentFabricState.path, {
+          repeat: currentFabricState.repeat || 1,
+          roughness,
+          type: "generated-texture"
+        })
+      } else {
+        applySolidColorToFabric(currentFabricState.hex || currentColor, roughness)
+      }
+      break
+    default:
+      applySolidColorToFabric(currentFabricState.hex || currentColor, roughness)
+  }
+}
+
 // ====== Línea Fiore: define tus chips aquí ======
 const FIORE_COLORS = [
-  { src: "assets/Linea Fiore/1.jpeg", name: "Fiore Arena",   hex: "#DCC2A1" },
-  { src: "assets/Linea Fiore/2.jpeg", name: "Fiore Latte",   hex: "#EFE5D6" },
-  { src: "assets/Linea Fiore/3.jpeg", name: "Fiore Terrac.", hex: "#B8734A" },
-  { src: "assets/Linea Fiore/4.jpeg", name: "Fiore Nougat",  hex: "#A98667" },
-  { src: "assets/Linea Fiore/5.jpeg", name: "Fiore Siena",   hex: "#964C2C" },
-  { src: "assets/Linea Fiore/6.jpeg", name: "Fiore Coral",   hex: "#C67B5A" },
-  { src: "assets/Linea Fiore/7.jpeg", name: "Fiore Beige",   hex: "#E5D4B1" },
-  { src: "assets/Linea Fiore/8.jpeg", name: "Fiore Tierra",  hex: "#8B6F47" }
+  { src: "assets/Linea Fiore/telas/tela-1.jpeg", name: "Fiore Arena",   hex: "#DCC2A1", texture: "assets/Linea Fiore/telas/tela-1.jpeg" },
+  { src: "assets/Linea Fiore/telas/tela-2.jpeg", name: "Fiore Latte",   hex: "#EFE5D6", texture: "assets/Linea Fiore/telas/tela-2.jpeg" },
+  { src: "assets/Linea Fiore/telas/tela-3.jpeg", name: "Fiore Terracota", hex: "#B8734A", texture: "assets/Linea Fiore/telas/tela-3.jpeg" },
+  { src: "assets/Linea Fiore/telas/tela-4.jpeg", name: "Fiore Nougat",  hex: "#A98667", texture: "assets/Linea Fiore/telas/tela-4.jpeg" },
+  { src: "assets/Linea Fiore/telas/tela-5.jpeg", name: "Fiore Siena",   hex: "#964C2C", texture: "assets/Linea Fiore/telas/tela-5.jpeg" },
+  { src: "assets/Linea Fiore/telas/tela-6.jpeg", name: "Fiore Coral",   hex: "#C67B5A", texture: "assets/Linea Fiore/telas/tela-6.jpeg" },
+  { src: "assets/Linea Fiore/telas/tela-7.jpeg", name: "Fiore Beige",   hex: "#E5D4B1", texture: "assets/Linea Fiore/telas/tela-7.jpeg" },
+  { src: "assets/Linea Fiore/telas/tela-8.jpeg", name: "Fiore Tierra",  hex: "#8B6F47", texture: "assets/Linea Fiore/telas/tela-8.jpeg" }
 ]
 
 // ====== Colores extraídos del PDF LINEA_FIORE_ANTOJADAS ======
@@ -173,14 +322,11 @@ function initCustomizer() {
     option.addEventListener("click", () => {
       document.querySelectorAll(".color-option").forEach((c)=>c.classList.remove("active"))
       option.classList.add("active")
-      currentColor = option.getAttribute("data-color")
-      
-      // Limpiar textura cuando se selecciona color sólido
-      if (cushion && cushion.material.map) {
-        cushion.material.map = null
-        cushion.material.needsUpdate = true
-      }
-      
+      const selectedColor = option.getAttribute("data-color")
+      if (!selectedColor) return
+      currentColor = selectedColor
+      currentFabricState = { type: "color", hex: currentColor }
+      clearFabricTextures()
       update3DModel()
     })
   })
@@ -269,10 +415,14 @@ function init3DViewer() {
   renderer.setSize(container.offsetWidth, container.offsetHeight)
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  if (renderer.outputEncoding !== undefined) renderer.outputEncoding = THREE.sRGBEncoding
+  if ('gammaOutput' in renderer) renderer.gammaOutput = true
+  if ('gammaFactor' in renderer) renderer.gammaFactor = 2.2
+  if ('toneMappingExposure' in renderer) renderer.toneMappingExposure = 1.0
 
   // Almohadón con geometría más realista
   const geometry = new THREE.BoxGeometry(2.4, 0.8, 1.8, 16, 8, 12)
-  
+
   // Aplicar deformación para forma más orgánica
   const vertices = geometry.attributes.position.array
   for (let i = 0; i < vertices.length; i += 3) {
@@ -292,24 +442,26 @@ function init3DViewer() {
   
   geometry.attributes.position.needsUpdate = true
   geometry.computeVertexNormals()
-  
-  const material = new THREE.MeshStandardMaterial({ 
-    color: currentColor, 
-    roughness: 0.8, 
+
+  const material = new THREE.MeshStandardMaterial({
+    color: currentColor,
+    roughness: getSelectedRoughness(),
     metalness: 0.0,
     side: THREE.DoubleSide
   })
   cushion = new THREE.Mesh(geometry, material)
   cushion.castShadow = true
   cushion.receiveShadow = true
+  cushion.userData.isFabric = true
   scene.add(cushion)
-  
+
   console.log("✅ Modelo 3D de almohadón mejorado creado")
 
   // Luces
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xdddddd, 0.6))
-  const keyLight = new THREE.DirectionalLight(0xffffff, 0.8); keyLight.position.set(4,6,5); keyLight.castShadow = true; scene.add(keyLight)
-  const rim = new THREE.DirectionalLight(0xffffff, 0.4); rim.position.set(-4,3,-6); scene.add(rim)
+  scene.add(new THREE.AmbientLight(0xffffff, 0.35))
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xdddddd, 0.55))
+  const keyLight = new THREE.DirectionalLight(0xffffff, 0.75); keyLight.position.set(4,6,5); keyLight.castShadow = true; scene.add(keyLight)
+  const rim = new THREE.DirectionalLight(0xffffff, 0.35); rim.position.set(-4,3,-6); scene.add(rim)
 
   // Suelo
   const floorGeometry = new THREE.PlaneGeometry(14, 14)
@@ -317,6 +469,8 @@ function init3DViewer() {
   const floor = new THREE.Mesh(floorGeometry, floorMaterial)
   floor.rotation.x = -Math.PI / 2; floor.position.y = -1; floor.receiveShadow = true
   scene.add(floor)
+
+  reapplyCurrentAppearance()
 
   // Listeners
   window.addEventListener("resize", onWindowResize)
@@ -346,71 +500,75 @@ function onWindowResize() {
 
 function update3DModel() {
   if (!cushion) return
-  
-  // Si hay una textura aplicada, mantenerla
-  if (cushion.material.map) {
-    console.log("Manteniendo textura existente")
+
+  const roughness = getSelectedRoughness()
+  let updatedExistingTexture = false
+  let hasMaterial = false
+
+  forEachFabricMaterial((material) => {
+    hasMaterial = true
+    if (material.map) {
+      material.roughness = roughness
+      material.needsUpdate = true
+      updatedExistingTexture = true
+    }
+  })
+
+  if (!hasMaterial) return
+
+  if (updatedExistingTexture) {
+    if (currentFabricState) {
+      if (!currentFabricState.options) currentFabricState.options = {}
+      currentFabricState.options.roughness = roughness
+      if (currentFabricState.type === "generated-texture") {
+        currentFabricState.roughness = roughness
+      }
+    }
+    console.log("Manteniendo textura existente con nueva rugosidad")
     return
   }
-  
-  // Solo cambiar color si no hay textura
-  cushion.material.color.setHex(currentColor.replace("#", "0x"))
-  switch (currentTexture) {
-    case "rugoso": cushion.material.roughness = 0.85; break
-    case "tejido": cushion.material.roughness = 0.65; break
-    default:       cushion.material.roughness = 0.4
-  }
-  console.log(`[v1] Modelo actualizado: Color ${currentColor}, Textura ${currentTexture}, Patrón ${currentPattern}`)
+
+  applySolidColorToFabric(currentColor, roughness)
+  console.log(`[v2] Modelo actualizado: Color ${currentColor}, Textura ${currentTexture}, Patrón ${currentPattern}`)
 }
 
 // Nueva función para aplicar texturas de imagen al modelo 3D
 function update3DModelWithTexture(texturePath) {
-  if (!cushion) return
-  
-  // Crear textura desde imagen
-  const textureLoader = new THREE.TextureLoader()
-  textureLoader.load(texturePath, (texture) => {
-    // Configurar la textura
-    texture.wrapS = THREE.RepeatWrapping
-    texture.wrapT = THREE.RepeatWrapping
-    texture.repeat.set(2, 2) // Repetir la textura 2x2
-    
-    // Aplicar la textura al material
-    cushion.material.map = texture
-    cushion.material.needsUpdate = true
-    
-    console.log(`Textura aplicada: ${texturePath}`)
-  }, undefined, (error) => {
-    console.error("Error cargando textura:", error)
-    // Fallback al color sólido si falla la textura
-    cushion.material.color.setHex(currentColor.replace("#", "0x"))
-  })
+  if (!cushion || !texturePath) return
+  applyImageDirectly(texturePath, { repeat: 2, type: "texture" })
+  console.log(`Textura aplicada: ${texturePath}`)
 }
 
 // Nueva función para aplicar patrones generados al modelo 3D (fallback)
 function update3DModelWithPattern(pattern, hex) {
   if (!cushion) return
-  
+
   // Crear canvas para generar textura
   const canvas = document.createElement('canvas')
   canvas.width = 256
   canvas.height = 256
   const ctx = canvas.getContext('2d')
-  
+
   // Generar patrón basado en el tipo
   generatePatternOnCanvas(ctx, pattern, hex, canvas.width, canvas.height)
-  
+
   // Crear textura desde canvas
   const texture = new THREE.CanvasTexture(canvas)
-  texture.wrapS = THREE.RepeatWrapping
-  texture.wrapT = THREE.RepeatWrapping
-  texture.repeat.set(3, 3) // Repetir la textura 3x3
-  
-  // Aplicar la textura al material
-  cushion.material.map = texture
-  cushion.material.needsUpdate = true
-  
-  console.log(`Patrón aplicado: ${pattern} (${hex})`)
+  const repeat = 3
+  currentColor = hex || currentColor
+  currentFabricState = {
+    type: "generated-texture",
+    hex: currentColor,
+    texture,
+    repeat,
+    pattern,
+    roughness: getSelectedRoughness(),
+    options: { repeat, roughness: getSelectedRoughness() }
+  }
+
+  applyTextureToFabric(texture, { repeat })
+
+  console.log(`Patrón aplicado: ${pattern} (${currentColor})`)
 }
 
 // Nueva función para aplicar imágenes reales al modelo 3D - VERSIÓN SIMPLE
@@ -419,52 +577,10 @@ function update3DModelWithRealImage(imagePath, hex) {
     console.error("❌ No hay modelo 3D disponible")
     return
   }
-  
+
   console.log(`🎨 APLICANDO IMAGEN REAL: ${imagePath}`)
-  
-  // Crear un nuevo material con la textura
-  const textureLoader = new THREE.TextureLoader()
-  
-  // Cargar la textura
-  textureLoader.load(
-    imagePath,
-    // Función de éxito
-    function(texture) {
-      console.log(`✅ TEXTURA CARGADA: ${imagePath}`)
-      
-      // Configurar la textura
-      texture.wrapS = THREE.RepeatWrapping
-      texture.wrapT = THREE.RepeatWrapping
-      texture.repeat.set(1, 1) // Sin repetición para ver la imagen completa
-      texture.flipY = false
-      
-      // Crear nuevo material
-      const newMaterial = new THREE.MeshStandardMaterial({
-        map: texture,
-        color: 0xffffff, // Color blanco para que se vea la textura
-        roughness: 0.8,
-        metalness: 0.0
-      })
-      
-      // Aplicar el material al almohadón
-      cushion.material = newMaterial
-      
-      console.log(`🎉 MATERIAL APLICADO EXITOSAMENTE!`)
-    },
-    // Función de progreso
-    function(progress) {
-      console.log(`📊 Progreso de carga: ${(progress.loaded / progress.total * 100)}%`)
-    },
-    // Función de error
-    function(error) {
-      console.error(`❌ ERROR CARGANDO TEXTURA:`, error)
-      console.error(`❌ RUTA FALLIDA: ${imagePath}`)
-      
-      // Fallback: aplicar color sólido
-      cushion.material.color.setHex(hex.replace("#", "0x"))
-      cushion.material.map = null
-    }
-  )
+  if (hex) currentColor = hex
+  applyImageDirectly(imagePath)
 }
 
 // Función para generar patrones en canvas
@@ -589,17 +705,40 @@ function generatePatternOnCanvas(ctx, pattern, hex, width, height) {
 }
 
 function saveDesign() {
-  const design = { color: currentColor, texture: currentTexture, pattern: currentPattern, timestamp: new Date().toISOString() }
+  const fabricForStorage = {
+    type: currentFabricState?.type || "color",
+    hex: currentFabricState?.hex || currentColor,
+    path: currentFabricState?.path || null,
+    repeat: currentFabricState?.repeat ?? null,
+    pattern: currentFabricState?.pattern || (currentFabricState?.type === "generated-texture" ? currentPattern : null),
+    roughness: currentFabricState?.options?.roughness ?? currentFabricState?.roughness ?? getSelectedRoughness()
+  }
+
+  const design = {
+    color: currentColor,
+    texture: currentTexture,
+    pattern: currentPattern,
+    fabric: fabricForStorage,
+    timestamp: new Date().toISOString()
+  }
   localStorage.setItem("antojas_design", JSON.stringify(design))
   alert("¡Diseño guardado exitosamente!")
 }
 
 function requestQuote() {
+  let fabricReference = ""
+  if (currentFabricState?.type === "image" || currentFabricState?.type === "texture") {
+    fabricReference = currentFabricState.path ? `\nReferencia visual: ${currentFabricState.path}` : ""
+  } else if (currentFabricState?.type === "generated-texture") {
+    const patternName = currentFabricState.pattern || currentPattern
+    fabricReference = patternName ? `\nPatrón aplicado: ${patternName}` : ""
+  }
+
   const message = `Hola! Me interesa solicitar un presupuesto para un almohadón personalizado:
-  
+
 Color: ${currentColor}
 Textura: ${currentTexture}
-Patrón: ${currentPattern}
+Patrón: ${currentPattern}${fabricReference}
 
 ¿Podrían enviarme información sobre precios y tiempos de entrega?`
   const whatsappUrl = `https://wa.me/5491123456789?text=${encodeURIComponent(message)}`
@@ -668,7 +807,7 @@ function renderFioreGrid() {
   const grid = document.getElementById("fiore-grid")
   if (!grid) return
   grid.innerHTML = FIORE_COLORS.map((c) => `
-    <button class="fiore-swatch" type="button" data-hex="${c.hex}" aria-label="${c.name}">
+    <button class="fiore-swatch" type="button" data-hex="${c.hex}" data-image="${c.texture || ""}" aria-label="${c.name}">
       <img src="${c.src}" alt="${c.name}">
       <span class="fiore-badge">${c.name}</span>
     </button>
@@ -677,18 +816,17 @@ function renderFioreGrid() {
   grid.addEventListener("click", (e) => {
     const sw = e.target.closest(".fiore-swatch")
     if (!sw) return
-    grid.querySelectorAll(".fiore-swatch").forEach(x => x.classList.remove("active"))
+    document.querySelectorAll(".color-option, .fiore-swatch, .custom-texture-option").forEach(x => x.classList.remove("active"))
     sw.classList.add("active")
     const hex = sw.getAttribute("data-hex")
-    if (hex) {
-      currentColor = hex
-      
-      // Limpiar textura cuando se selecciona color sólido
-      if (cushion && cushion.material.map) {
-        cushion.material.map = null
-        cushion.material.needsUpdate = true
-      }
-      
+    const image = sw.getAttribute("data-image")
+    if (hex) currentColor = hex
+
+    if (image) {
+      applyImageDirectly(image)
+    } else {
+      currentFabricState = { type: "color", hex: currentColor }
+      clearFabricTextures()
       update3DModel()
     }
   })
@@ -870,82 +1008,74 @@ function testAll8Images() {
 }
 
 // Función para aplicar imagen de forma más directa - VERSIÓN MEJORADA
-function applyImageDirectly(imagePath) {
+function applyImageDirectly(imagePath, options = {}) {
   console.log(`🎯 APLICANDO IMAGEN DIRECTAMENTE: ${imagePath}`)
-  
+
+  if (!imagePath) {
+    console.error("❌ Ruta de imagen no válida")
+    return
+  }
+
+  const roughness = options.roughness ?? getSelectedRoughness()
+  const repeat = options.repeat ?? 1
+  const type = options.type || "image"
+
+  currentFabricState = {
+    type,
+    hex: currentColor,
+    path: imagePath,
+    repeat,
+    options: { repeat, roughness }
+  }
+
   if (!cushion) {
     console.error("❌ No hay modelo 3D (cushion) disponible")
     return
   }
-  
-  if (typeof THREE === 'undefined') {
+
+  if (!THREE) {
     console.error("❌ THREE.js no está cargado")
     return
   }
-  
-  console.log("✅ Modelo 3D y THREE.js disponibles")
-  
-  // Crear textura de forma más simple y directa
-  const loader = new THREE.TextureLoader()
-  
-  // Cargar la textura con callbacks
+
+  const loader = getTextureLoader()
+  if (!loader) {
+    console.error("❌ No se pudo crear un TextureLoader")
+    return
+  }
+
+  const applyLoadedTexture = (texture) => {
+    if (!texture) return
+    if (texture.minFilter !== undefined) texture.minFilter = THREE.LinearFilter
+    if (texture.magFilter !== undefined) texture.magFilter = THREE.LinearFilter
+    applyTextureToFabric(texture, { repeat, roughness })
+    console.log(`🎉 MATERIAL APLICADO AL MODELO 3D! (${imagePath})`)
+  }
+
+  if (textureCache.has(imagePath)) {
+    console.log(`♻️ Reutilizando textura en caché: ${imagePath}`)
+    applyLoadedTexture(textureCache.get(imagePath))
+    return
+  }
+
   loader.load(
     imagePath,
-    // Función de éxito
-    function(texture) {
+    (texture) => {
       console.log(`✅ TEXTURA CARGADA EXITOSAMENTE: ${imagePath}`)
-      
-      // Configurar textura
-      texture.wrapS = THREE.RepeatWrapping
-      texture.wrapT = THREE.RepeatWrapping
-      texture.repeat.set(1, 1) // Sin repetición para ver la imagen completa
-      texture.flipY = false
-      texture.minFilter = THREE.LinearFilter
-      texture.magFilter = THREE.LinearFilter
-      
-      // Crear material con la textura
-      const material = new THREE.MeshStandardMaterial({
-        map: texture,
-        color: 0xffffff, // Color blanco para que se vea la textura
-        roughness: 0.8,
-        metalness: 0.0
-      })
-      
-      // Aplicar material al almohadón (compatible con ambos modelos)
-      if (cushion.children && cushion.children.length > 1) {
-        // Modelo realista (grupo de objetos)
-        cushion.children.forEach(child => {
-          if (child.material && child.material.map !== undefined) {
-            child.material = material
-          }
-        })
-      } else {
-        // Modelo simple
-        cushion.material = material
-      }
-      
-      console.log(`🎉 MATERIAL APLICADO AL MODELO 3D!`)
-      console.log(`🎉 El almohadón ahora muestra: ${imagePath}`)
+      textureCache.set(imagePath, texture)
+      applyLoadedTexture(texture)
     },
-    // Función de progreso
-    function(progress) {
-      if (progress.total > 0) {
+    (progress) => {
+      if (progress && progress.total > 0) {
         const percent = Math.round((progress.loaded / progress.total) * 100)
         console.log(`📊 Cargando textura: ${percent}%`)
       }
     },
-    // Función de error
-    function(error) {
+    (error) => {
       console.error(`❌ ERROR CARGANDO TEXTURA:`, error)
       console.error(`❌ RUTA FALLIDA: ${imagePath}`)
-      
-      // Fallback: crear material con color sólido
-      const fallbackMaterial = new THREE.MeshStandardMaterial({
-        color: 0x8B4513, // Color marrón de fallback
-        roughness: 0.8,
-        metalness: 0.0
-      })
-      cushion.material = fallbackMaterial
+      currentFabricState = { type: "color", hex: currentColor }
+      applySolidColorToFabric(currentColor, roughness)
       console.log("🔄 Aplicado material de fallback")
     }
   )
@@ -986,16 +1116,17 @@ function createRealisticCushion() {
   
   // Cuerpo principal del almohadón
   const mainGeometry = new THREE.SphereGeometry(1.2, 32, 16)
-  const mainMaterial = new THREE.MeshStandardMaterial({ 
-    color: currentColor, 
-    roughness: 0.7, 
-    metalness: 0.0 
+  const mainMaterial = new THREE.MeshStandardMaterial({
+    color: currentColor,
+    roughness: getSelectedRoughness(),
+    metalness: 0.0
   })
   const mainCushion = new THREE.Mesh(mainGeometry, mainMaterial)
   mainCushion.scale.set(1.8, 0.4, 1.3)
   mainCushion.position.y = 0
   mainCushion.castShadow = true
   mainCushion.receiveShadow = true
+  mainCushion.userData.isFabric = true
   group.add(mainCushion)
   
   // Añadir detalles de costura (bordes)
@@ -1035,8 +1166,9 @@ function createRealisticCushion() {
   // Asignar el grupo como el nuevo cushion
   cushion = group
   scene.add(cushion)
-  
+
   console.log("✅ Modelo 3D realista creado con detalles de costura")
+  reapplyCurrentAppearance()
 }
 
 // Función para cambiar entre modelos
@@ -1110,19 +1242,21 @@ function updatePDFColorsDisplay() {
     const hex = colorOption.getAttribute("data-color")
     const image = colorOption.getAttribute("data-image")
     const name = colorOption.getAttribute("data-name")
-    
+
     console.log(`🎨 SELECCIONADO: ${name}`)
     console.log(`🎨 Color: ${hex}`)
     console.log(`🎨 Imagen: ${image}`)
-    
-    if (hex && image) {
-      currentColor = hex
-      currentTexture = image
-      
-      // Aplicar la imagen real inmediatamente al modelo 3D
+
+    if (hex) currentColor = hex
+
+    if (image) {
       console.log(`🔄 Aplicando imagen real al modelo 3D...`)
       applyImageDirectly(image)
       console.log(`✅ Imagen aplicada: ${image}`)
+    } else {
+      currentFabricState = { type: "color", hex: currentColor }
+      clearFabricTextures()
+      update3DModel()
     }
   })
 
@@ -1221,11 +1355,13 @@ function displayExtractedColors(colors) {
     
     // Activar el color seleccionado
     colorOption.classList.add("active")
-    
+
     // Aplicar color al modelo 3D
     const hex = colorOption.getAttribute("data-color")
     if (hex) {
       currentColor = hex
+      currentFabricState = { type: "color", hex: currentColor }
+      clearFabricTextures()
       update3DModel()
     }
   })
